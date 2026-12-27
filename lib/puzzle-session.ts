@@ -13,7 +13,28 @@ export interface PuzzleSession {
   oneAwayWords: [string, SessionColor][]
   selectedColor: SessionColor
   imageMap: Record<string, string> | null
+  /** Drag offsets per tile id, in multiples of the tile's width so they survive minor size changes. */
+  tileOffsets?: Record<string, TileOffset>
+  tileZIndexes?: Record<string, number>
 }
+
+export interface TileOffset {
+  x: number
+  y: number
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value)
+
+function isRecordOf<T>(value: unknown, check: (v: unknown) => v is T): value is Record<string, T> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(check)
+}
+
+const isTileOffset = (value: unknown): value is TileOffset =>
+  !!value &&
+  typeof value === "object" &&
+  isFiniteNumber((value as TileOffset).x) &&
+  isFiniteNumber((value as TileOffset).y)
 
 export function getLocalDay(date = new Date()): string {
   const y = date.getFullYear()
@@ -50,7 +71,9 @@ function isValidSession(value: unknown): value is PuzzleSession {
       (e) => Array.isArray(e) && typeof e[0] === "string" && isColor(e[1]),
     ) &&
     isColor(s.selectedColor) &&
-    (s.imageMap === null || (typeof s.imageMap === "object" && !Array.isArray(s.imageMap)))
+    (s.imageMap === null || (typeof s.imageMap === "object" && !Array.isArray(s.imageMap))) &&
+    (s.tileOffsets === undefined || isRecordOf(s.tileOffsets, isTileOffset)) &&
+    (s.tileZIndexes === undefined || isRecordOf(s.tileZIndexes, isFiniteNumber))
   )
 }
 
