@@ -15,6 +15,7 @@ import {
 import { Shuffle, RotateCcw, RefreshCw, Calendar, Info } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { AddToHomeScreen } from "@/components/add-to-home-screen"
+import { getLocalDay, loadSession, saveSession, type PuzzleSession } from "@/lib/puzzle-session"
 
 declare global {
   interface Window {
@@ -382,6 +383,22 @@ export function ConnectionsHelper() {
   // Track z-index for each tile (most recently dragged is highest)
   const [tileZIndexes, setTileZIndexes] = useState<Record<string, number>>({})
   const maxZIndexRef = useRef(1)
+  // Only persist once a real puzzle has been loaded, restored, or entered
+  const [sessionReady, setSessionReady] = useState(false)
+
+  const restoreSession = useCallback((session: PuzzleSession) => {
+    setTiles(session.tiles)
+    setOriginalTiles(createTiles(session.originalWords))
+    setWordColors(session.wordColors)
+    setOneAwayWords(new Map(session.oneAwayWords))
+    setSelectedColor(session.selectedColor)
+    setPuzzleDate(session.puzzleDate)
+    setPuzzleId(session.puzzleId)
+    setImageMap(session.imageMap)
+    setEditText(session.originalWords.join("\n"))
+    setPuzzleLoaded(true)
+    setSessionReady(true)
+  }, [])
 
   const fetchTodaysPuzzle = useCallback(async () => {
     setIsLoading(true)
@@ -399,15 +416,27 @@ export function ConnectionsHelper() {
       const data: PuzzleData = await response.json()
       
       if (data.words && data.words.length === 16) {
-        const newTiles = createTiles(data.words)
-        setTiles(newTiles)
-        setOriginalTiles(newTiles)
-        setWordColors({})
-        setPuzzleDate(data.date)
-        setPuzzleId(data.id)
-        setEditText(data.words.join("\n"))
-        setImageMap(data.imageMap || null)
-        setPuzzleLoaded(true)
+        const saved = loadSession()
+        const isSamePuzzle =
+          saved !== null &&
+          saved.puzzleDate === data.date &&
+          saved.originalWords.join("|") === data.words.join("|")
+
+        if (isSamePuzzle) {
+          restoreSession({ ...saved, imageMap: data.imageMap || null })
+        } else {
+          const newTiles = createTiles(data.words)
+          setTiles(newTiles)
+          setOriginalTiles(newTiles)
+          setWordColors({})
+          setOneAwayWords(new Map())
+          setPuzzleDate(data.date)
+          setPuzzleId(data.id)
+          setEditText(data.words.join("\n"))
+          setImageMap(data.imageMap || null)
+          setPuzzleLoaded(true)
+          setSessionReady(true)
+        }
       } else {
         throw new Error("Invalid puzzle data")
       }
@@ -417,12 +446,34 @@ export function ConnectionsHelper() {
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [restoreSession])
 
-  // Auto-fetch today's puzzle on mount
+  // On mount, resume a manually entered puzzle from today; otherwise fetch today's puzzle
   useEffect(() => {
+    const saved = loadSession()
+    if (saved && saved.puzzleDate === null && saved.savedOn === getLocalDay()) {
+      restoreSession(saved)
+      setIsLoading(false)
+      return
+    }
     fetchTodaysPuzzle()
-  }, [fetchTodaysPuzzle])
+  }, [fetchTodaysPuzzle, restoreSession])
+
+  useEffect(() => {
+    if (!sessionReady) return
+    saveSession({
+      puzzleDate,
+      puzzleId,
+      originalWords: originalTiles.map(t => t.word),
+      tiles,
+      wordColors: Object.fromEntries(
+        Object.entries(wordColors).filter((entry): entry is [string, CategoryColor] => entry[1] !== null),
+      ),
+      oneAwayWords: Array.from(oneAwayWords.entries()),
+      selectedColor,
+      imageMap,
+    })
+  }, [sessionReady, puzzleDate, puzzleId, originalTiles, tiles, wordColors, oneAwayWords, selectedColor, imageMap])
 
   const handleWordClick = useCallback((word: string) => {
     setWordColors(prev => {
@@ -481,11 +532,13 @@ export function ConnectionsHelper() {
     setTiles(newTiles)
     setOriginalTiles(newTiles)
     setWordColors({})
+    setOneAwayWords(new Map())
     setPuzzleDate(null)
     setPuzzleId(null)
     setPuzzleLoaded(false)
     setImageMap(null)
     setIsEditing(false)
+    setSessionReady(true)
   }, [editText])
 
   const getColorCount = useCallback((color: CategoryColor) => {
