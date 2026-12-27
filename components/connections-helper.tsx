@@ -15,7 +15,7 @@ import {
 import { Shuffle, RotateCcw, RefreshCw, Calendar, Info } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { AddToHomeScreen } from "@/components/add-to-home-screen"
-import { getLocalDay, loadSession, saveSession, type PuzzleSession } from "@/lib/puzzle-session"
+import { getLocalDay, loadSession, saveSession, type PuzzleSession, type TileOffset } from "@/lib/puzzle-session"
 
 declare global {
   interface Window {
@@ -74,8 +74,10 @@ interface DraggableTileProps {
   animationClass: string
   isLoading: boolean
   resetTrigger: number
+  savedOffset: TileOffset | undefined
+  restoreKey: number
   onDragStart: (id: string) => void
-  onDragEnd: () => void
+  onDragEnd: (id: string, offset: TileOffset) => void
   onClick: (word: string) => void
   onAnimationEnd: () => void
   zIndex: number
@@ -95,6 +97,8 @@ function DraggableTile({
   animationClass,
   isLoading,
   resetTrigger,
+  savedOffset,
+  restoreKey,
   onDragStart,
   onDragEnd,
   onClick,
@@ -103,6 +107,10 @@ function DraggableTile({
   isDragging,
 }: DraggableTileProps) {
   const { id, word } = tile
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const resetFrameRef = useRef<number | null>(null)
+  const savedOffsetRef = useRef(savedOffset)
+  savedOffsetRef.current = savedOffset
   
   // Use motion values for x/y so we can imperatively reset them
   const x = useMotionValue(0)
@@ -144,20 +152,37 @@ function DraggableTile({
       y.set(currentY * (1 - eased))
       
       if (progress < 1) {
-        requestAnimationFrame(animate)
+        resetFrameRef.current = requestAnimationFrame(animate)
       } else {
+        resetFrameRef.current = null
         x.set(0)
         y.set(0)
       }
     }
     
     if (currentX !== 0 || currentY !== 0) {
-      requestAnimationFrame(animate)
+      resetFrameRef.current = requestAnimationFrame(animate)
     }
   }, [resetTrigger, x, y])
+
+  // Apply a restored drag position (stored relative to tile width)
+  useEffect(() => {
+    if (restoreKey === 0) return
+    if (resetFrameRef.current !== null) {
+      cancelAnimationFrame(resetFrameRef.current)
+      resetFrameRef.current = null
+    }
+    const size = buttonRef.current?.offsetWidth ?? 0
+    const offset = savedOffsetRef.current
+    const px = offset && size ? { x: offset.x * size, y: offset.y * size } : { x: 0, y: 0 }
+    baseOffsetRef.current = px
+    x.set(px.x)
+    y.set(px.y)
+  }, [restoreKey, x, y])
   
   return (
     <motion.button
+      ref={buttonRef}
       key={id}
       layoutId={id}
       layout="position"
@@ -204,7 +229,11 @@ function DraggableTile({
           x: baseOffsetRef.current.x + info.offset.x,
           y: baseOffsetRef.current.y + info.offset.y,
         }
-        onDragEnd()
+        const size = buttonRef.current?.offsetWidth || 1
+        onDragEnd(id, {
+          x: baseOffsetRef.current.x / size,
+          y: baseOffsetRef.current.y / size,
+        })
         setTimeout(() => {
           justDraggedRef.current = false
         }, 50)
@@ -383,10 +412,24 @@ export function ConnectionsHelper() {
   // Track z-index for each tile (most recently dragged is highest)
   const [tileZIndexes, setTileZIndexes] = useState<Record<string, number>>({})
   const maxZIndexRef = useRef(1)
+  // Drag offsets per tile (relative to tile width) and a counter to apply restored ones
+  const [tileOffsets, setTileOffsets] = useState<Record<string, TileOffset>>({})
+  const [restoreKey, setRestoreKey] = useState(0)
   // Only persist once a real puzzle has been loaded, restored, or entered
   const [sessionReady, setSessionReady] = useState(false)
 
+  const clearTilePositions = useCallback(() => {
+    setTileOffsets({})
+    setTileZIndexes({})
+    maxZIndexRef.current = 1
+  }, [])
+
   const restoreSession = useCallback((session: PuzzleSession) => {
+    const zIndexes = session.tileZIndexes ?? {}
+    setTileOffsets(session.tileOffsets ?? {})
+    setTileZIndexes(zIndexes)
+    maxZIndexRef.current = Math.max(1, ...Object.values(zIndexes))
+    setRestoreKey(k => k + 1)
     setTiles(session.tiles)
     setOriginalTiles(createTiles(session.originalWords))
     setWordColors(session.wordColors)
@@ -426,6 +469,7 @@ export function ConnectionsHelper() {
           restoreSession({ ...saved, imageMap: data.imageMap || null })
         } else {
           const newTiles = createTiles(data.words)
+          clearTilePositions()
           setTiles(newTiles)
           setOriginalTiles(newTiles)
           setWordColors({})
@@ -446,7 +490,7 @@ export function ConnectionsHelper() {
     } finally {
       setIsLoading(false)
     }
-  }, [restoreSession])
+  }, [restoreSession, clearTilePositions])
 
   // On mount, resume a manually entered puzzle from today; otherwise fetch today's puzzle
   useEffect(() => {
@@ -472,8 +516,10 @@ export function ConnectionsHelper() {
       oneAwayWords: Array.from(oneAwayWords.entries()),
       selectedColor,
       imageMap,
+      tileOffsets,
+      tileZIndexes,
     })
-  }, [sessionReady, puzzleDate, puzzleId, originalTiles, tiles, wordColors, oneAwayWords, selectedColor, imageMap])
+  }, [sessionReady, puzzleDate, puzzleId, originalTiles, tiles, wordColors, oneAwayWords, selectedColor, imageMap, tileOffsets, tileZIndexes])
 
   const handleWordClick = useCallback((word: string) => {
     setWordColors(prev => {
@@ -489,8 +535,7 @@ export function ConnectionsHelper() {
   const shuffleWords = useCallback(() => {
     setShouldAnimateFlip(false)
     setResetTrigger(k => k + 1) // Reset drag positions
-    setTileZIndexes({}) // Reset z-indexes
-    maxZIndexRef.current = 1
+    clearTilePositions()
     setIsShuffling(true)
     // Shuffle the tiles array (keeping stable IDs so motion can track position changes)
     setTiles(prev => {
@@ -505,17 +550,16 @@ export function ConnectionsHelper() {
     setTimeout(() => {
       setIsShuffling(false)
     }, 500)
-  }, [])
+  }, [clearTilePositions])
 
   const resetAll = useCallback(() => {
     setWordColors({})
     // Restore original tile order - keep same IDs so Motion animates the position change
     setTiles([...originalTiles])
     setResetTrigger(k => k + 1) // Reset drag positions
-    setTileZIndexes({}) // Reset z-indexes
-    maxZIndexRef.current = 1
+    clearTilePositions()
     setOneAwayWords(new Map()) // Clear one-away indicators
-  }, [originalTiles])
+  }, [originalTiles, clearTilePositions])
 
   const handleSaveWords = useCallback(() => {
     const newWords = editText
@@ -529,6 +573,8 @@ export function ConnectionsHelper() {
     }
     
     const newTiles = createTiles(newWords)
+    setResetTrigger(k => k + 1)
+    clearTilePositions()
     setTiles(newTiles)
     setOriginalTiles(newTiles)
     setWordColors({})
@@ -539,7 +585,7 @@ export function ConnectionsHelper() {
     setImageMap(null)
     setIsEditing(false)
     setSessionReady(true)
-  }, [editText])
+  }, [editText, clearTilePositions])
 
   const getColorCount = useCallback((color: CategoryColor) => {
     return Object.values(wordColors).filter(c => c === color).length
@@ -781,6 +827,8 @@ export function ConnectionsHelper() {
               animationClass={animationClass}
               isLoading={isLoading}
               resetTrigger={resetTrigger}
+              savedOffset={tileOffsets[id]}
+              restoreKey={restoreKey}
               onDragStart={(id) => {
                 setDraggingTileId(id)
                 maxZIndexRef.current += 1
@@ -789,7 +837,10 @@ export function ConnectionsHelper() {
                   [id]: maxZIndexRef.current
                 }))
               }}
-              onDragEnd={() => setDraggingTileId(null)}
+              onDragEnd={(id, offset) => {
+                setDraggingTileId(null)
+                setTileOffsets(prev => ({ ...prev, [id]: offset }))
+              }}
               onClick={handleWordClick}
               onAnimationEnd={() => {
                 if (shouldAnimateFlip && index === 15) {
